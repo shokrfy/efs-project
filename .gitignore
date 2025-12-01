@@ -1,0 +1,23 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Python / Node / generic build artifacts
+__pycache__/
+*.pyc
+node_modules/
+dist/
+build/
+
+# SSH keys or sensitive files (do not store in repo)
+*.pem
+*.key
+
+# Logs
+*.log
+
+

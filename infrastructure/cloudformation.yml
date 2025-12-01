@@ -1,0 +1,250 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Example CloudFormation template for two EC2 instances sharing an Amazon EFS
+  file system. This template is for demonstration only and MUST be reviewed
+  and edited (AMI IDs, CIDR ranges, key pair, etc.) before use in a real
+  environment.
+
+# NOTE:
+# - Replace default parameter values as appropriate for your environment.
+# - Do NOT use 0.0.0.0/0 for SSH or NFS in production.
+# - Ensure the AMI ID is valid for your selected region.
+
+Parameters:
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    Description: CIDR block for the new VPC.
+  PublicSubnet1Cidr:
+    Type: String
+    Default: 10.0.1.0/24
+    Description: CIDR block for public subnet 1.
+  PublicSubnet2Cidr:
+    Type: String
+    Default: 10.0.2.0/24
+    Description: CIDR block for public subnet 2.
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Name of an existing EC2 KeyPair to enable SSH access.
+  InstanceAmiId:
+    Type: String
+    Default: ami-0123456789abcdef0
+    Description: >
+      AMI ID to use for the EC2 instances. MUST be replaced with a valid
+      AMI ID for your region (for example, Amazon Linux 2).
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    Description: EC2 instance type.
+  SshCidr:
+    Type: String
+    Default: 203.0.113.10/32
+    Description: >
+      CIDR block allowed to SSH into instances. Replace with your IP in
+      CIDR form. Do NOT use 0.0.0.0/0 in production.
+  NfsCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    Description: >
+      CIDR block allowed to access NFS (2049). For higher security, you can
+      restrict this further or use security-group-based rules instead.
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: efs-demo-vpc
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: efs-demo-igw
+
+  VpcGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref Vpc
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: efs-demo-public-rt
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnet1Cidr
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: efs-demo-public-subnet-1
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnet2Cidr
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: efs-demo-public-subnet-2
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  EfsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for EC2 and EFS (SSH + NFS restricted)
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        # SSH from a specific CIDR (your IP)
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SshCidr
+          Description: SSH from operator IP
+        # NFS from within the VPC CIDR
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          CidrIp: !Ref NfsCidr
+          Description: NFS from VPC
+      Tags:
+        - Key: Name
+          Value: efs-demo-sg
+
+  EfsFileSystem:
+    Type: AWS::EFS::FileSystem
+    Properties:
+      Encrypted: true
+      PerformanceMode: generalPurpose
+      LifecyclePolicies:
+        - TransitionToIA: AFTER_30_DAYS
+      FileSystemTags:
+        - Key: Name
+          Value: efs-demo-fs
+
+  EfsMountTarget1:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref EfsFileSystem
+      SubnetId: !Ref PublicSubnet1
+      SecurityGroups:
+        - !Ref EfsSecurityGroup
+
+  EfsMountTarget2:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref EfsFileSystem
+      SubnetId: !Ref PublicSubnet2
+      SecurityGroups:
+        - !Ref EfsSecurityGroup
+
+  EfsAccessPoint:
+    Type: AWS::EFS::AccessPoint
+    Properties:
+      FileSystemId: !Ref EfsFileSystem
+      PosixUser:
+        Uid: "1000"
+        Gid: "1000"
+      RootDirectory:
+        Path: /shared
+        CreationInfo:
+          OwnerUid: "1000"
+          OwnerGid: "1000"
+          Permissions: "0755"
+      Tags:
+        - Key: Name
+          Value: efs-demo-access-point
+
+  Ec2Instance1:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref InstanceAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: true
+          DeviceIndex: 0
+          SubnetId: !Ref PublicSubnet1
+          GroupSet:
+            - !Ref EfsSecurityGroup
+      Tags:
+        - Key: Name
+          Value: efs-demo-instance-1
+      # NOTE: You may add UserData here to auto-mount EFS if desired.
+
+  Ec2Instance2:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref InstanceAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: true
+          DeviceIndex: 0
+          SubnetId: !Ref PublicSubnet2
+          GroupSet:
+            - !Ref EfsSecurityGroup
+      Tags:
+        - Key: Name
+          Value: efs-demo-instance-2
+      # NOTE: You may add UserData here to auto-mount EFS if desired.
+
+Outputs:
+  VpcId:
+    Description: ID of the created VPC.
+    Value: !Ref Vpc
+  PublicSubnet1Id:
+    Description: ID of public subnet 1.
+    Value: !Ref PublicSubnet1
+  PublicSubnet2Id:
+    Description: ID of public subnet 2.
+    Value: !Ref PublicSubnet2
+  SecurityGroupId:
+    Description: ID of the security group used by EC2 and EFS.
+    Value: !Ref EfsSecurityGroup
+  EfsFileSystemId:
+    Description: ID of the EFS file system.
+    Value: !Ref EfsFileSystem
+  EfsAccessPointId:
+    Description: ID of the EFS access point.
+    Value: !Ref EfsAccessPoint
+  Ec2Instance1Id:
+    Description: ID of EC2 instance #1.
+    Value: !Ref Ec2Instance1
+  Ec2Instance2Id:
+    Description: ID of EC2 instance #2.
+    Value: !Ref Ec2Instance2
+
+
